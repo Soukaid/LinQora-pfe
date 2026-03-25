@@ -57,8 +57,9 @@ class AuthController extends Controller
     {
         $request->validate([
             'company_name' => 'required|string|max:255',
-            'email'        => 'required|email|unique:users,email',
-            'name'         => 'required|string|max:255',
+            'email'        => 'required|email|unique:utilisateurs,email',
+            'nom'          => 'required|string|max:255',
+            'prenom'       => 'nullable|string|max:255',
             'password'     => 'required|string|min:8',
         ]);
 
@@ -72,11 +73,12 @@ class AuthController extends Controller
 
         // Crée l'administrateur de la nouvelle entreprise
         $user = User::create([
-            'company_id' => $company->id,
-            'name'       => $request->name,
-            'email'      => $request->email,
-            'password'   => $request->password, // cast 'hashed' dans le modèle
-            'role'       => 'COMPANY_ADMIN',
+            'idEntreprise' => $company->idEntreprise,
+            'nom'          => $request->nom,
+            'prenom'       => $request->prenom,
+            'email'        => $request->email,
+            'password'     => $request->password, // cast 'hashed' dans le modèle
+            'role'         => 'COMPANY_ADMIN',
         ]);
 
         $token = $user->createToken('api-token')->plainTextToken;
@@ -114,8 +116,9 @@ class AuthController extends Controller
     private function userPayload(User $user): array
     {
         return [
-            'id'     => (string) $user->id,
-            'name'   => $user->name,
+            'id'     => (string) $user->idUtilisateur,
+            'nom'    => $user->nom,
+            'prenom' => $user->prenom,
             'email'  => $user->email,
             'role'   => $user->role,
             'avatar' => $user->avatar,

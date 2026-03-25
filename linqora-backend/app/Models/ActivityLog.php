@@ -10,8 +10,8 @@ class ActivityLog extends Model
     use HasFactory;
 
     protected $fillable = [
-        'user_id',
-        'event_id',
+        'idUtilisateur',
+        'idEvenement',
         'action',
         'target',
         'meta',
@@ -28,21 +28,18 @@ class ActivityLog extends Model
 
     public function user()
     {
-        return $this->belongsTo(User::class);
+        return $this->belongsTo(User::class, 'idUtilisateur', 'idUtilisateur');
     }
 
     public function event()
     {
-        return $this->belongsTo(Event::class);
+        return $this->belongsTo(Event::class, 'idEvenement', 'idEvenement');
     }
 
     // ─── Helper statique ────────────────────────────────────────────────────────
 
     /**
      * Raccourci pour écrire une entrée depuis n'importe quel contrôleur.
-     *
-     * Exemple :
-     *   ActivityLog::record($user->id, $event->id, 's\'est inscrit', $event->title);
      */
     public static function record(
         ?int $userId,
@@ -52,11 +49,11 @@ class ActivityLog extends Model
         array $meta = []
     ): self {
         return self::create([
-            'user_id'  => $userId,
-            'event_id' => $eventId,
-            'action'   => $action,
-            'target'   => $target,
-            'meta'     => $meta ?: null,
+            'idUtilisateur' => $userId,
+            'idEvenement'   => $eventId,
+            'action'        => $action,
+            'target'        => $target,
+            'meta'          => $meta ?: null,
         ]);
     }
 }

@@ -5,27 +5,24 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\ActivityLog;
 use App\Models\Event;
+use App\Models\Inscription;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 
 class EventController extends Controller
 {
     /**
      * GET /api/events
-     *
-     * Retourne la liste paginée avec les filtres du composant Events.jsx :
-     *   ?search=    ?status[]=Publié  ?type[]=Présentiel
-     *
-     * Chaque item correspond exactement à l'objet event utilisé dans le slice Redux.
      */
     public function index(Request $request): JsonResponse
     {
         $user = $request->user();
 
-        $query = Event::with(['sessions'])
-            ->withCount('registrations as participants') // -> participants_count alias "participants"
-            ->when(! $user->isSuperAdmin(), fn($q) => $q->where('company_id', $user->company_id))
+        $query = Event::with(['ateliers'])
+            ->withCount('inscriptions as participants')
+            ->when(! $user->isSuperAdmin(), fn($q) => $q->where('idEntreprise', $user->idEntreprise))
             ->when($request->search, fn($q, $s) =>
                 $q->where('title', 'like', "%{$s}%")
                   ->orWhere('location', 'like', "%{$s}%")
@@ -55,50 +52,94 @@ class EventController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
-        $request->validate([
-            'title'       => 'required|string|max:255',
-            'description' => 'nullable|string',
-            'date'        => 'required|date',
-            'location'    => 'required|string|max:255',
-            'capacity'    => 'required|integer|min:1',
-            'type'        => 'required|in:Présentiel,Hybride,Virtuel',
-            'status'      => 'required|in:Brouillon,Programmé,Publié',
-            'visibility'  => 'required|in:public,private',
-            'image'       => 'nullable|string',
-            'sessions'    => 'nullable|array',
-            'sessions.*.title'   => 'required|string',
-            'sessions.*.time'    => 'required|string',
-            'sessions.*.room'    => 'nullable|string',
-            'sessions.*.speaker' => 'nullable|string',
-        ]);
-
-        $user  = $request->user();
-        $image = $this->handleImage($request->image);
-
-        $event = Event::create([
-            'company_id'  => $user->company_id,
-            'created_by'  => $user->id,
-            'title'       => $request->title,
-            'description' => $request->description,
-            'date'        => $request->date,
-            'location'    => $request->location,
-            'capacity'    => $request->capacity,
-            'type'        => $request->type,
-            'status'      => $request->status,
-            'visibility'  => $request->visibility,
-            'image'       => $image,
-        ]);
-
-        // Sessions associées
-        if ($request->has('sessions')) {
-            foreach ($request->sessions as $sessionData) {
-                $event->sessions()->create($sessionData);
+        try {
+            $user = $request->user();
+            
+            if (!$user) {
+                return response()->json(['message' => 'Non authentifié'], 401);
             }
+
+            $validated = $request->validate([
+                'title'       => 'required|string|max:255',
+                'description' => 'nullable|string',
+                'dateDebut'   => 'required|date',
+                'dateFin'     => 'nullable|date',
+                'location'    => 'required|string',
+                'capacity'    => 'required|integer|min:1',
+                'type'        => 'required|in:Présentiel,Hybride,Virtuel',
+                'mode'        => 'nullable|string',
+                'visibility'  => 'required|in:public,private',
+                'status'      => 'nullable|in:Brouillon,Programmé,Publié,Terminé,Annulé',
+                'image'       => 'nullable|string',
+                'paquettePdf' => 'nullable|string',
+                'localisationGps' => 'nullable|string',
+                'lienStreaming' => 'nullable|string',
+                'materielRequis' => 'nullable|string',
+                'badge_color'    => 'nullable|string',
+                'badge_orientation' => 'nullable|string',
+                'sessions'    => 'nullable|array',
+            ]);
+
+            $imagePath = null;
+            if ($request->has('image') && $request->image) {
+                $imagePath = $this->handleImage($request->image);
+            }
+
+            $idEntreprise = $user->idEntreprise;
+            if (!$idEntreprise && $user->isSuperAdmin()) {
+                $idEntreprise = \App\Models\Company::first()?->idEntreprise;
+            }
+
+            $event = Event::create([
+                'title'       => $validated['title'],
+                'description' => $validated['description'] ?? null,
+                'dateDebut'   => $validated['dateDebut'],
+                'dateFin'     => $validated['dateFin'] ?? null,
+                'location'    => $validated['location'],
+                'capacity'    => $validated['capacity'],
+                'type'        => $validated['type'],
+                'mode'        => $validated['mode'] ?? $validated['type'],
+                'visibility'  => $validated['visibility'],
+                'image'       => $imagePath,
+                'paquettePdf' => $validated['paquettePdf'] ?? null,
+                'localisationGps' => $validated['localisationGps'] ?? null,
+                'lienStreaming' => $validated['lienStreaming'] ?? null,
+                'materielRequis' => $validated['materielRequis'] ?? null,
+                'badge_color' => $validated['badge_color'] ?? '#4361EE',
+                'badge_orientation' => $validated['badge_orientation'] ?? 'portrait',
+                'idEntreprise'  => $idEntreprise,
+                'idUtilisateur'  => $user->idUtilisateur,
+                'status'      => $validated['status'] ?? 'Brouillon',
+            ]);
+
+            if (isset($validated['sessions']) && count($validated['sessions']) > 0) {
+                foreach ($validated['sessions'] as $session) {
+                    $event->ateliers()->create([
+                        'title'       => $session['title'],
+                        'description' => $session['description'] ?? null,
+                        'heureDebut'  => $session['heureDebut'] ?? null,
+                        'heureFin'    => $session['heureFin'] ?? null,
+                        'salle'       => $session['room'] ?? null,
+                        'speaker'     => $session['speaker'] ?? null,
+                        'categorie'   => $session['category'] ?? $session['categorie'] ?? null,
+                    ]);
+                }
+            }
+
+            $event->load('ateliers');
+            $event->loadCount('inscriptions as participants');
+
+            ActivityLog::record($user->idUtilisateur, $event->idEvenement, "a créé l'événement", $event->title);
+
+            return response()->json($this->formatEvent($event), 201);
+            
+        } catch (\Exception $e) {
+            Log::error('Erreur création événement: ' . $e->getMessage());
+            return response()->json([
+                'message' => 'Erreur lors de la création de l\'événement',
+                'error' => $e->getMessage()
+            ], 500);
         }
-
-        ActivityLog::record($user->id, $event->id, 'created_event', $event->title);
-
-        return response()->json($this->formatEvent($event->load('sessions')), 201);
     }
 
     /**
@@ -108,8 +149,8 @@ class EventController extends Controller
     {
         $this->authorizeEvent($request->user(), $event);
 
-        $event->load('sessions', 'registrations.user');
-        $event->loadCount('registrations as participants');
+        $event->load('ateliers', 'inscriptions.user');
+        $event->loadCount('inscriptions as participants');
 
         return response()->json($this->formatEvent($event));
     }
@@ -121,34 +162,34 @@ class EventController extends Controller
     {
         $this->authorizeEvent($request->user(), $event);
 
-        $request->validate([
+        $validated = $request->validate([
             'title'              => 'sometimes|required|string|max:255',
             'description'        => 'nullable|string',
-            'date'               => 'sometimes|required|date',
+            'dateDebut'          => 'sometimes|required|date',
+            'dateFin'            => 'nullable|date',
             'location'           => 'sometimes|required|string|max:255',
             'capacity'           => 'sometimes|required|integer|min:1',
             'type'               => 'sometimes|in:Présentiel,Hybride,Virtuel',
+            'mode'               => 'nullable|string',
             'status'             => 'sometimes|in:Brouillon,Programmé,Publié,Terminé,Annulé',
             'visibility'         => 'sometimes|in:public,private',
             'image'              => 'nullable|string',
+            'paquettePdf'        => 'nullable|string',
+            'localisationGps'    => 'nullable|string',
+            'lienStreaming'      => 'nullable|string',
+            'materielRequis'     => 'nullable|string',
             'badge_color'        => 'nullable|string|max:10',
             'badge_orientation'  => 'nullable|in:portrait,landscape',
         ]);
 
-        $data = $request->only([
-            'title', 'description', 'date', 'location',
-            'capacity', 'type', 'status', 'visibility',
-            'badge_color', 'badge_orientation',
-        ]);
-
         if ($request->has('image')) {
-            $data['image'] = $this->handleImage($request->image);
+            $validated['image'] = $this->handleImage($request->image);
         }
 
-        $event->update($data);
-        $event->loadCount('registrations as participants');
+        $event->update($validated);
+        $event->loadCount('inscriptions as participants');
 
-        return response()->json($this->formatEvent($event->load('sessions')));
+        return response()->json($this->formatEvent($event->load('ateliers')));
     }
 
     /**
@@ -162,34 +203,27 @@ class EventController extends Controller
         return response()->json(['message' => 'Événement supprimé.']);
     }
 
-    // ─── Stats Dashboard ─────────────────────────────────────────────────────
-
     /**
      * GET /api/dashboard/stats
-     *
-     * KPIs attendus par Dashboard.jsx :
-     *   totalInscrits, totalCapacity, eventsCount, meetingsCount
-     *   + registrationsByDay (graphe Recharts)
      */
     public function dashboardStats(Request $request): JsonResponse
     {
         $user = $request->user();
 
         $eventsQuery = Event::when(! $user->isSuperAdmin(), fn($q) =>
-            $q->where('company_id', $user->company_id)
+            $q->where('idEntreprise', $user->idEntreprise)
         );
 
-        $events        = $eventsQuery->withCount('registrations as participants')->get();
+        $events        = $eventsQuery->withCount('inscriptions as participants')->get();
         $totalInscrits = $events->sum('participants');
         $totalCapacity = $events->sum('capacity');
 
-        // Inscriptions par jour sur les 7 derniers jours
-        $registrationsByDay = \App\Models\Registration::selectRaw(
+        $registrationsByDay = Inscription::selectRaw(
                 "DATE(created_at) as date, COUNT(*) as inscrits"
             )
             ->whereHas('event', fn($q) =>
                 $q->when(! $user->isSuperAdmin(), fn($q2) =>
-                    $q2->where('company_id', $user->company_id)
+                    $q2->where('idEntreprise', $user->idEntreprise)
                 )
             )
             ->where('created_at', '>=', now()->subDays(6)->startOfDay())
@@ -202,18 +236,17 @@ class EventController extends Controller
                 'inscrits' => $r->inscrits,
             ]);
 
-        // Activités récentes (feed "Activités" dans Dashboard)
-        $recentActivity = \App\Models\ActivityLog::with('user', 'event')
+        $recentActivity = ActivityLog::with('user', 'event')
             ->when(! $user->isSuperAdmin(), fn($q) =>
                 $q->whereHas('event', fn($q2) =>
-                    $q2->where('company_id', $user->company_id)
+                    $q2->where('idEntreprise', $user->idEntreprise)
                 )
             )
             ->latest()
             ->limit(10)
             ->get()
             ->map(fn($log) => [
-                'user'   => $log->user?->name ?? 'Système',
+                'user'   => $log->user?->nom ?? 'Système',
                 'action' => $log->action,
                 'target' => $log->target,
                 'time'   => $log->created_at->diffForHumans(),
@@ -223,48 +256,46 @@ class EventController extends Controller
             'totalInscrits'      => $totalInscrits,
             'totalCapacity'      => $totalCapacity,
             'eventsCount'        => $events->count(),
-            'meetingsCount'      => \App\Models\MeetingRequest::count(), // stat globale
+            'meetingsCount'      => \App\Models\MeetingRequest::count(),
             'registrationsByDay' => $registrationsByDay,
             'recentActivity'     => $recentActivity,
         ]);
     }
 
-    // ─── Helpers privés ─────────────────────────────────────────────────────
-
-    /**
-     * Formate un Event en payload JSON exactement attendu par le slice Redux / composants.
-     */
     private function formatEvent(Event $event): array
     {
         return [
-            'id'          => (string) $event->id,
+            'id'          => (string) $event->idEvenement,
             'title'       => $event->title,
             'description' => $event->description,
-            'date'        => $event->date?->toIso8601String(),
+            'dateDebut'   => $event->dateDebut?->toIso8601String(),
+            'dateFin'     => $event->dateFin?->toIso8601String(),
             'location'    => $event->location,
-            'participants' => $event->participants ?? $event->registrations_count ?? 0,
+            'participants' => (int) ($event->participants_count ?? $event->inscriptions_count ?? 0),
             'capacity'    => $event->capacity,
-            'status'      => $event->status,
-            'image'       => $event->image,
             'type'        => $event->type,
+            'mode'        => $event->mode,
+            'status'      => $event->status,
             'visibility'  => $event->visibility,
+            'image'       => $event->image ? (str_starts_with($event->image, 'http') ? $event->image : Storage::url($event->image)) : null,
+            'paquettePdf' => $event->paquettePdf,
+            'localisationGps' => $event->localisationGps,
+            'lienStreaming' => $event->lienStreaming,
+            'materielRequis' => $event->materielRequis,
             'badge_color'        => $event->badge_color,
             'badge_orientation'  => $event->badge_orientation,
-            'sessions'    => $event->sessions->map(fn($s) => [
-                'id'      => (string) $s->id,
-                'title'   => $s->title,
-                'time'    => $s->time,
-                'room'    => $s->room,
-                'speaker' => $s->speaker,
-            ])->values()->all(),
+            'ateliers'    => $event->ateliers->map(fn($s) => [
+                'id' => (string) $s->idAtelier,
+                'title' => $s->title,
+                'heureDebut' => $s->heureDebut,
+                'heureFin' => $s->heureFin,
+                'salle' => $s->salle,
+                'categorie' => $s->categorie,
+            ]),
+            'created_at'  => $event->created_at?->toIso8601String(),
         ];
     }
 
-    /**
-     * Gère une image envoyée en base64 ou en URL :
-     * - Base64 → stocké dans storage/app/public/events/
-     * - URL externe → conservée telle quelle
-     */
     private function handleImage(?string $image): ?string
     {
         if (! $image) return null;
@@ -274,15 +305,15 @@ class EventController extends Controller
             $ext      = str_contains($mime, 'png') ? 'png' : 'jpg';
             $filename = 'events/' . uniqid() . '.' . $ext;
             Storage::disk('public')->put($filename, base64_decode($data));
-            return Storage::disk('public')->url($filename);
+            return $filename;
         }
 
-        return $image; // URL normale
+        return $image;
     }
 
     private function authorizeEvent(\App\Models\User $user, Event $event): void
     {
-        if (! $user->isSuperAdmin() && $event->company_id !== $user->company_id) {
+        if (! $user->isSuperAdmin() && $event->idEntreprise !== $user->idEntreprise) {
             abort(403, 'Accès refusé.');
         }
     }

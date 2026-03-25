@@ -11,11 +11,21 @@ class User extends Authenticatable
 {
     use HasApiTokens, HasFactory, Notifiable;
 
+    protected $table = 'utilisateurs';
+    protected $primaryKey = 'idUtilisateur';
+
     protected $fillable = [
-        'company_id',
-        'name',
+        'idEntreprise',
+        'nom',
+        'prenom',
         'email',
         'password',
+        'telephone',
+        'cin',
+        'dateNaissance',
+        'ville',
+        'adresse',
+        'photo',
         'role',
         'avatar',
         'job_title',
@@ -34,7 +44,8 @@ class User extends Authenticatable
         return [
             'email_verified_at' => 'datetime',
             'password'          => 'hashed',
-            'interests'         => 'array', // stocké en JSON, retourné en tableau
+            'interests'         => 'array',
+            'dateNaissance'     => 'date',
         ];
     }
 
@@ -42,50 +53,50 @@ class User extends Authenticatable
 
     public function company()
     {
-        return $this->belongsTo(Company::class);
+        return $this->belongsTo(Company::class, 'idEntreprise', 'idEntreprise');
     }
 
     public function createdEvents()
     {
-        return $this->hasMany(Event::class, 'created_by');
+        return $this->hasMany(Event::class, 'idUtilisateur', 'idUtilisateur');
     }
 
-    public function registrations()
+    public function participant()
     {
-        return $this->hasMany(Registration::class);
+        return $this->hasOne(Participant::class, 'idUtilisateur', 'idUtilisateur');
+    }
+
+    public function speaker()
+    {
+        return $this->hasOne(Speaker::class, 'idUtilisateur', 'idUtilisateur');
+    }
+
+    public function inscriptions()
+    {
+        return $this->hasMany(Inscription::class, 'idUtilisateur', 'idUtilisateur');
     }
 
     /** Événements auxquels cet utilisateur est inscrit */
     public function events()
     {
-        return $this->belongsToMany(Event::class, 'registrations')
-            ->withPivot(['status', 'role', 'ticket_type', 'qr_code', 'checked_in_at'])
+        return $this->belongsToMany(Event::class, 'inscriptions', 'idUtilisateur', 'idEvenement')
+            ->withPivot(['status', 'role', 'ticket_type', 'codeQr', 'checked_in_at'])
             ->withTimestamps();
     }
 
-    public function sentMessages()
+    public function notifications()
     {
-        return $this->hasMany(Message::class, 'sender_id');
+        return $this->hasMany(NotificationMld::class, 'idUtilisateur', 'idUtilisateur');
     }
 
-    public function receivedMessages()
+    public function roles()
     {
-        return $this->hasMany(Message::class, 'receiver_id');
-    }
-
-    public function sentMeetingRequests()
-    {
-        return $this->hasMany(MeetingRequest::class, 'requester_id');
-    }
-
-    public function receivedMeetingRequests()
-    {
-        return $this->hasMany(MeetingRequest::class, 'recipient_id');
+        return $this->belongsToMany(RoleMld::class, 'utilisateur_role', 'idUtilisateur', 'idRole');
     }
 
     public function activityLogs()
     {
-        return $this->hasMany(ActivityLog::class);
+        return $this->hasMany(ActivityLog::class, 'idUtilisateur', 'idUtilisateur');
     }
 
     // ─── Helpers de rôle ────────────────────────────────────────────────────────

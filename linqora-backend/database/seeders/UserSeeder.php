@@ -4,73 +4,75 @@ namespace Database\Seeders;
 
 use App\Models\Company;
 use App\Models\User;
+use App\Models\Event;
+use App\Models\Atelier;
+use App\Models\Inscription;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\Hash;
 
 class UserSeeder extends Seeder
 {
     public function run(): void
     {
-        // Créer l'entreprise de démo
+        // 1. Créer l'entreprise de démo
         $company = Company::firstOrCreate(
             ['email' => 'contact@linqora.io'],
             [
-                'name'     => 'LinQora Tech',
-                'industry' => 'SaaS / Tech',
-                'plan'     => 'Enterprise',
-                'status'   => 'Actif',
-                'website'  => 'https://linqora.io',
+                'name'            => 'LinQora Tech',
+                'industry'        => 'SaaS / Tech',
+                'secteurActivite' => 'Technologie',
+                'plan'            => 'Enterprise',
+                'status'          => 'Actif',
+                'website'         => 'https://linqora.io',
+                'siteWeb'         => 'https://linqora.io',
+                'pays'            => 'Maroc',
+                'ville'           => 'Casablanca',
             ]
         );
 
-        // Les 5 utilisateurs de démo
+        // 2. Les utilisateurs de démo
         $users = [
             [
-                'name'       => 'Super Administrateur',
-                'email'      => 'super@linqora.io',
-                'password'   => 'password123',
-                'role'       => 'SUPER_ADMIN',
-                'company_id' => null, // le super admin n'appartient pas à une entreprise
+                'nom'           => 'Admin',
+                'prenom'        => 'Super',
+                'email'         => 'super@linqora.io',
+                'password'      => Hash::make('password123'),
+                'role'          => 'SUPER_ADMIN',
+                'idEntreprise'  => null,
             ],
             [
-                'name'       => 'Admin LinQora Tech',
-                'email'      => 'admin@linqora.io',
-                'password'   => 'password123',
-                'role'       => 'COMPANY_ADMIN',
-                'company_id' => $company->id,
+                'nom'           => 'Tech',
+                'prenom'        => 'Admin',
+                'email'         => 'admin@linqora.io',
+                'password'      => Hash::make('password123'),
+                'role'          => 'COMPANY_ADMIN',
+                'idEntreprise'  => $company->idEntreprise,
             ],
             [
-                'name'       => 'Manager Événement',
-                'email'      => 'manager@linqora.io',
-                'password'   => 'password123',
-                'role'       => 'EVENT_MANAGER',
-                'company_id' => $company->id,
-            ],
-            [
-                'name'       => 'Opérateur Scan',
-                'email'      => 'scan@linqora.io',
-                'password'   => 'password123',
-                'role'       => 'SCAN_OPERATOR',
-                'company_id' => $company->id,
-            ],
-            [
-                'name'       => 'Jean Participant',
-                'email'      => 'participant@linqora.io',
-                'password'   => 'password123',
-                'role'       => 'PARTICIPANT',
-                'company_id' => $company->id,
+                'nom'           => 'Manager',
+                'prenom'        => 'Event',
+                'email'         => 'manager@linqora.io',
+                'password'      => Hash::make('password123'),
+                'role'          => 'EVENT_MANAGER',
+                'idEntreprise'  => $company->idEntreprise,
             ],
         ];
 
         foreach ($users as $userData) {
-            User::firstOrCreate(
+            User::updateOrCreate(
                 ['email' => $userData['email']],
-                [
-                    'name'       => $userData['name'],
-                    'password'   => bcrypt($userData['password']),
-                    'role'       => $userData['role'],
-                    'company_id' => $userData['company_id'],
-                ]
+                $userData
             );
         }
+
+        // 3. Créer des données aléatoires pour le test
+        Company::factory(3)->create()->each(function ($c) {
+            User::factory(5)->create(['idEntreprise' => $c->idEntreprise]);
+            
+            Event::factory(2)->create(['idEntreprise' => $c->idEntreprise])->each(function ($e) {
+                Atelier::factory(3)->create(['idEvenement' => $e->idEvenement]);
+                Inscription::factory(10)->create(['idEvenement' => $e->idEvenement]);
+            });
+        });
     }
 }

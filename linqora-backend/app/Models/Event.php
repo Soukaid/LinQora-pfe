@@ -9,18 +9,27 @@ class Event extends Model
 {
     use HasFactory;
 
+    protected $table = 'evenements';
+    protected $primaryKey = 'idEvenement';
+
     protected $fillable = [
-        'company_id',
-        'created_by',
+        'idEntreprise',
+        'idUtilisateur',
         'title',
         'description',
-        'date',
+        'dateDebut',
+        'dateFin',
         'location',
         'capacity',
         'type',
+        'mode',
         'status',
         'visibility',
         'image',
+        'paquettePdf',
+        'localisationGps',
+        'lienStreaming',
+        'materielRequis',
         'badge_color',
         'badge_orientation',
     ];
@@ -28,8 +37,9 @@ class Event extends Model
     protected function casts(): array
     {
         return [
-            'date'     => 'datetime',
-            'capacity' => 'integer',
+            'dateDebut' => 'datetime',
+            'dateFin'   => 'datetime',
+            'capacity'  => 'integer',
         ];
     }
 
@@ -37,35 +47,40 @@ class Event extends Model
 
     public function company()
     {
-        return $this->belongsTo(Company::class);
+        return $this->belongsTo(Company::class, 'idEntreprise', 'idEntreprise');
     }
 
     public function creator()
     {
-        return $this->belongsTo(User::class, 'created_by');
+        return $this->belongsTo(User::class, 'idUtilisateur', 'idUtilisateur');
     }
 
-    public function sessions()
+    public function ateliers()
     {
-        return $this->hasMany(EventSession::class)->orderBy('time');
+        return $this->hasMany(Atelier::class, 'idEvenement', 'idEvenement')->orderBy('heureDebut');
     }
 
-    public function registrations()
+    public function inscriptions()
     {
-        return $this->hasMany(Registration::class);
+        return $this->hasMany(Inscription::class, 'idEvenement', 'idEvenement');
     }
 
     /** Participants inscrits via la table pivot */
     public function participants()
     {
-        return $this->belongsToMany(User::class, 'registrations')
-            ->withPivot(['status', 'role', 'ticket_type', 'qr_code', 'checked_in_at', 'first_name', 'last_name', 'email', 'organisation', 'job_title'])
+        return $this->belongsToMany(User::class, 'inscriptions', 'idEvenement', 'idUtilisateur')
+            ->withPivot(['status', 'role', 'ticket_type', 'codeQr', 'checked_in_at', 'first_name', 'last_name', 'email', 'organisation', 'job_title'])
             ->withTimestamps();
+    }
+
+    public function notifications()
+    {
+        return $this->hasMany(NotificationMld::class, 'idEvenement', 'idEvenement');
     }
 
     public function activityLogs()
     {
-        return $this->hasMany(ActivityLog::class);
+        return $this->hasMany(ActivityLog::class, 'event_id', 'idEvenement');
     }
 
     // ─── Accessors ──────────────────────────────────────────────────────────────
@@ -73,7 +88,7 @@ class Event extends Model
     /** Nombre d'inscrits (tous statuts confondus) — utilisé par Dashboard & Events */
     public function getParticipantsCountAttribute(): int
     {
-        return $this->registrations()->count();
+        return $this->inscriptions()->count();
     }
 
     /** Taux de remplissage en % */

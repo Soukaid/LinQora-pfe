@@ -5,29 +5,29 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\ActivityLog;
 use App\Models\Event;
-use App\Models\Registration;
+use App\Models\Inscription;
+use App\Models\Participant;
+use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
+use App\Mail\RegistrationBadgeMail;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Log;
 
 class RegistrationController extends Controller
 {
     /**
      * GET /api/participants
-     *
-     * Liste globale des participants (page Participants.jsx).
-     * Filtres : ?search=  ?event_id=  ?status=
-     *
-     * Payload attendu par le tableau :
-     *   { id, name, email, org, event, status, role }
      */
     public function index(Request $request): JsonResponse
     {
         $user = $request->user();
 
-        $query = Registration::with(['event:id,title', 'user:id,name,email'])
+        $query = Inscription::with(['event:idEvenement,title', 'user:idUtilisateur,nom,prenom,email'])
             ->when(! $user->isSuperAdmin(), fn($q) =>
                 $q->whereHas('event', fn($q2) =>
-                    $q2->where('company_id', $user->company_id)
+                    $q2->where('idEntreprise', $user->idEntreprise)
                 )
             )
             ->when($request->search, fn($q, $s) =>
@@ -38,29 +38,33 @@ class RegistrationController extends Controller
                         ->orWhere('organisation', 'like', "%{$s}%")
                 )
             )
-            ->when($request->event_id, fn($q, $id) => $q->where('event_id', $id))
+            ->when($request->event_id, fn($q, $id) => $q->where('idEvenement', $id))
             ->when($request->status,   fn($q, $s)  => $q->where('status', $s))
             ->latest();
 
-        return response()->json(
-            $query->paginate(50)->through(fn($r) => $this->formatParticipant($r))
-        );
+        $participants = $query->paginate(50);
+
+        return response()->json([
+            'data' => $participants->map(fn($r) => $this->formatParticipant($r)),
+            'meta' => [
+                'total'        => $participants->total(),
+                'current_page' => $participants->currentPage(),
+                'last_page'    => $participants->lastPage(),
+            ],
+        ]);
     }
 
     /**
      * POST /api/events/{event}/register
-     *
-     * Inscription publique depuis RegistrationDialog.jsx / PublicEvent.jsx.
-     * Ne nécessite pas d'authentification (route publique).
      */
     public function store(Request $request, Event $event): JsonResponse
     {
         abort_if($event->status !== 'Publié', 422, 'Cet événement n\'est pas ouvert aux inscriptions.');
 
-        $currentCount = $event->registrations()->count();
+        $currentCount = $event->inscriptions()->count();
         abort_if($currentCount >= $event->capacity, 422, 'Cet événement est complet.');
 
-        $request->validate([
+        $validated = $request->validate([
             'first_name'   => 'required|string|max:100',
             'last_name'    => 'required|string|max:100',
             'email'        => 'required|email',
@@ -68,176 +72,142 @@ class RegistrationController extends Controller
             'job_title'    => 'nullable|string|max:255',
         ]);
 
-        // Vérifie si l'email est déjà inscrit à cet événement
-        $existing = Registration::where('event_id', $event->id)
-            ->where('email', $request->email)
+        $existing = Inscription::where('idEvenement', $event->idEvenement)
+            ->where('email', $validated['email'])
             ->first();
 
         if ($existing) {
             return response()->json(['message' => 'Vous êtes déjà inscrit à cet événement.'], 409);
         }
 
-        // Trouve (ou non) un compte utilisateur associé à cet email
-        $user = \App\Models\User::where('email', $request->email)->first();
+        $user = User::where('email', $validated['email'])->first();
+        
+        $participant = null;
+        if ($user) {
+            $participant = Participant::firstOrCreate(
+                ['idUtilisateur' => $user->idUtilisateur],
+                ['organisation' => $validated['organisation'] ?? null]
+            );
+        }
 
-        $registration = Registration::create([
-            'event_id'     => $event->id,
-            'user_id'      => $user?->id,
-            'first_name'   => $request->first_name,
-            'last_name'    => $request->last_name,
-            'email'        => $request->email,
-            'organisation' => $request->organisation,
-            'job_title'    => $request->job_title,
-            'status'       => 'En attente',
-            'ticket_type'  => 'Standard',
+        $inscription = Inscription::create([
+            'idEvenement'     => $event->idEvenement,
+            'idUtilisateur'   => $user?->idUtilisateur,
+            'idParticipant'   => $participant?->idParticipant,
+            'first_name'      => $validated['first_name'],
+            'last_name'       => $validated['last_name'],
+            'email'           => $validated['email'],
+            'organisation'    => $validated['organisation'],
+            'job_title'       => $validated['job_title'],
+            'status'          => 'En attente',
+            'ticket_type'     => 'Standard',
+            'dateInscr'       => now(),
+            'codeQr'          => Str::uuid()->toString(),
         ]);
 
-        ActivityLog::record($user?->id, $event->id, "s'est inscrit", $event->title);
+        ActivityLog::record($user?->idUtilisateur, $event->idEvenement, "s'est inscrit", $event->title);
+
+        try {
+            Mail::to($inscription->email)->send(new RegistrationBadgeMail($inscription));
+        } catch (\Exception $e) {
+            Log::error("Erreur envoi email badge: " . $e->getMessage());
+        }
 
         return response()->json([
             'message'  => 'Inscription confirmée !',
-            'qr_code'  => $registration->qr_code,
+            'qr_code'  => $inscription->codeQr,
         ], 201);
     }
 
     /**
+     * POST /api/participants/{registration}/checkin
+     */
+    public function checkIn(Inscription $registration): JsonResponse
+    {
+        $registration->update([
+            'status' => 'Présent',
+            'checked_in_at' => now(),
+            'presentGlobal' => true
+        ]);
+
+        return response()->json(['message' => 'Présence validée.']);
+    }
+
+    /**
      * POST /api/scan
-     *
-     * Scan QR depuis Scan.jsx.
-     * Body : { qr_code: "uuid" }
-     *
-     * Retourne le résultat attendu par processScanResult() :
-     *   { name, type, status }
      */
     public function scan(Request $request): JsonResponse
     {
-        $request->validate([
-            'qr_code' => 'required|string',
-        ]);
+        $request->validate(['qr_code' => 'required|string']);
 
-        $registration = Registration::with('event:id,title')
-            ->where('qr_code', $request->qr_code)
+        $registration = Inscription::where('codeQr', $request->qr_code)
+            ->with('event:idEvenement,title')
             ->first();
 
-        if (! $registration) {
-            return response()->json(['status' => 'error', 'message' => 'Badge invalide.'], 404);
+        if (!$registration) {
+            return response()->json(['message' => 'Badge non valide.'], 404);
         }
 
         if ($registration->status === 'Présent') {
             return response()->json([
-                'status'  => 'already',
-                'message' => 'Déjà enregistré.',
-                'name'    => $registration->name,
-                'type'    => $registration->ticket_type,
-            ]);
+                'message' => 'Ce participant a déjà été scanné.',
+                'participant' => $registration->first_name . ' ' . $registration->last_name,
+                'event' => $registration->event->title
+            ], 409);
         }
 
         $registration->update([
-            'status'        => 'Présent',
+            'status' => 'Présent',
             'checked_in_at' => now(),
+            'presentGlobal' => true
         ]);
 
-        ActivityLog::record(
-            $registration->user_id,
-            $registration->event_id,
-            'a scanné',
-            $registration->event?->title
-        );
-
         return response()->json([
-            'status' => 'success',
-            'name'   => $registration->name,
-            'type'   => $registration->ticket_type,
+            'message' => 'Entrée validée avec succès !',
+            'participant' => $registration->first_name . ' ' . $registration->last_name,
+            'event' => $registration->event->title
         ]);
     }
 
     /**
-     * POST /api/participants/{registration}/checkin
-     *
-     * Check-in manuel depuis le tableau Participants.jsx.
+     * GET /api/my-tickets
      */
-    public function checkIn(Request $request, Registration $registration): JsonResponse
+    public function myTickets(Request $request): JsonResponse
     {
-        $this->authorizeRegistration($request->user(), $registration);
+        $user = $request->user();
+        $tickets = Inscription::where('idUtilisateur', $user->idUtilisateur)
+            ->with('event:idEvenement,title,dateDebut,location,image')
+            ->latest()
+            ->get();
 
-        $registration->update([
-            'status'        => 'Présent',
-            'checked_in_at' => now(),
-        ]);
-
-        ActivityLog::record(
-            $registration->user_id,
-            $registration->event_id,
-            'a scanné',
-            $registration->event?->title
-        );
-
-        return response()->json($this->formatParticipant($registration->fresh('event')));
+        return response()->json($tickets);
     }
 
     /**
      * DELETE /api/participants/{registration}
      */
-    public function destroy(Request $request, Registration $registration): JsonResponse
+    public function destroy(Inscription $registration): JsonResponse
     {
-        $this->authorizeRegistration($request->user(), $registration);
         $registration->delete();
-
-        return response()->json(['message' => 'Participant supprimé.']);
+        return response()->json(['message' => 'Inscription supprimée.']);
     }
 
-    /**
-     * GET /api/my-tickets
-     *
-     * Tickets de l'utilisateur connecté (page MyTickets.jsx).
-     */
-    public function myTickets(Request $request): JsonResponse
-    {
-        $registrations = Registration::with('event')
-            ->where('user_id', $request->user()->id)
-            ->latest()
-            ->get();
-
-        return response()->json($registrations->map(fn($r) => [
-            'id'         => (string) $r->id,
-            'qr_code'    => $r->qr_code,
-            'status'     => $r->status,
-            'ticket_type'=> $r->ticket_type,
-            'event'      => [
-                'id'       => (string) $r->event->id,
-                'title'    => $r->event->title,
-                'date'     => $r->event->date?->toIso8601String(),
-                'location' => $r->event->location,
-                'image'    => $r->event->image,
-            ],
-        ]));
-    }
-
-    // ─── Helpers ─────────────────────────────────────────────────────────────
-
-    /**
-     * Payload normalisé pour le tableau Participants.jsx :
-     *   { id, name, email, org, event, status, role }
-     */
-    private function formatParticipant(Registration $r): array
+    private function formatParticipant(Inscription $r): array
     {
         return [
-            'id'     => (string) $r->id,
-            'name'   => $r->name,
-            'email'  => $r->email,
-            'org'    => $r->organisation ?? '',
-            'event'  => $r->event?->title ?? '',
-            'status' => $r->status,
-            'role'   => $r->role,
+            'id'           => (string) $r->idInscription,
+            'first_name'   => $r->first_name,
+            'last_name'    => $r->last_name,
+            'email'        => $r->email,
+            'organisation' => $r->organisation,
+            'job_title'    => $r->job_title,
+            'event'        => $r->event->title ?? 'N/A',
+            'status'       => $r->status,
+            'role'         => $r->role,
+            'ticket_type'  => $r->ticket_type,
+            'aPaye'        => $r->aPaye,
+            'presentGlobal'=> $r->presentGlobal,
+            'dateInscr'    => $r->dateInscr?->toIso8601String(),
         ];
-    }
-
-    private function authorizeRegistration(\App\Models\User $user, Registration $registration): void
-    {
-        if ($user->isSuperAdmin()) return;
-        $registration->loadMissing('event');
-        if ($registration->event->company_id !== $user->company_id) {
-            abort(403, 'Accès refusé.');
-        }
     }
 }
